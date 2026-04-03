@@ -1,8 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Building2, Home, MapPin, DollarSign, Mail, Phone, User, Send } from 'lucide-react';
+import {
+  Building2,
+  DollarSign,
+  Mail,
+  MapPin,
+  MessageCircle,
+  Phone,
+  Send,
+  Sparkles,
+  User,
+} from 'lucide-react';
 
 const formSchema = z.object({
   type: z.enum(['buyer', 'seller']),
@@ -17,18 +27,125 @@ const formSchema = z.object({
 
 type FormData = z.infer<typeof formSchema>;
 
+type Project = {
+  id: string;
+  name: string;
+  propertyType: string;
+  location: string;
+  budgetMin: number;
+  budgetMax: number;
+  highlights: string[];
+};
+
+type ChatMessage = {
+  role: 'user' | 'bot';
+  text: string;
+};
+
+const PROJECTS: Project[] = [
+  {
+    id: 'p-101',
+    name: 'Maple Heights Apartments',
+    propertyType: 'apartment',
+    location: 'Austin, TX',
+    budgetMin: 180000,
+    budgetMax: 320000,
+    highlights: ['Near metro', '2-3 BHK options', 'Community clubhouse'],
+  },
+  {
+    id: 'p-102',
+    name: 'Silver Oak Villas',
+    propertyType: 'villa',
+    location: 'Phoenix, AZ',
+    budgetMin: 650000,
+    budgetMax: 1100000,
+    highlights: ['Gated community', 'Private backyard', 'Solar ready'],
+  },
+  {
+    id: 'p-103',
+    name: 'Lakeview Family Homes',
+    propertyType: 'house',
+    location: 'Charlotte, NC',
+    budgetMin: 320000,
+    budgetMax: 580000,
+    highlights: ['Good schools nearby', '4 bed plans', 'Parks in walking distance'],
+  },
+  {
+    id: 'p-104',
+    name: 'Commerce Square Offices',
+    propertyType: 'commercial',
+    location: 'Dallas, TX',
+    budgetMin: 450000,
+    budgetMax: 980000,
+    highlights: ['High footfall zone', 'Flexible floor plans', 'Parking included'],
+  },
+  {
+    id: 'p-105',
+    name: 'Greenfield Plots',
+    propertyType: 'land',
+    location: 'Nashville, TN',
+    budgetMin: 120000,
+    budgetMax: 260000,
+    highlights: ['Clear title', 'Fast-growing area', 'Financing available'],
+  },
+];
+
+const BUDGET_RANGES: Record<string, { min: number; max: number }> = {
+  '0-100000': { min: 0, max: 100000 },
+  '100000-250000': { min: 100000, max: 250000 },
+  '250000-500000': { min: 250000, max: 500000 },
+  '500000-1000000': { min: 500000, max: 1000000 },
+  '1000000+': { min: 1000000, max: Number.POSITIVE_INFINITY },
+};
+
+function getMatchingProjects(requirements: Partial<FormData>): Project[] {
+  const budgetRange = requirements.budget ? BUDGET_RANGES[requirements.budget] : undefined;
+  const wantedLocation = requirements.location?.toLowerCase() ?? '';
+
+  return PROJECTS.filter((project) => {
+    const propertyTypeMatch = !requirements.propertyType || project.propertyType === requirements.propertyType;
+    const budgetMatch =
+      !budgetRange || (project.budgetMin <= budgetRange.max && project.budgetMax >= budgetRange.min);
+    const locationMatch =
+      !wantedLocation ||
+      project.location.toLowerCase().includes(wantedLocation) ||
+      wantedLocation.includes(project.location.toLowerCase().split(',')[0]);
+
+    return propertyTypeMatch && budgetMatch && locationMatch;
+  }).slice(0, 3);
+}
+
+function formatProject(project: Project): string {
+  return `${project.name} (${project.location}) • ${project.propertyType.toUpperCase()} • $${project.budgetMin.toLocaleString()} - $${project.budgetMax.toLocaleString()}`;
+}
+
 function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<'success' | 'error' | null>(null);
+  const [leadMatches, setLeadMatches] = useState<Project[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      role: 'bot',
+      text: 'Hi! I am your lead-assist chatbot. Share property type, location, and budget, and I will suggest projects that match requirements.',
+    },
+  ]);
 
   const {
     register,
     handleSubmit,
     formState: { errors },
     reset,
+    getValues,
   } = useForm<FormData>({
     resolver: zodResolver(formSchema),
   });
+
+  const leadSummary = useMemo(() => {
+    const values = getValues();
+    if (!values.name || !values.propertyType || !values.budget) return null;
+    return `${values.name} is looking for a ${values.propertyType} in ${values.location} with budget ${values.budget}.`;
+  }, [getValues, submitStatus]);
 
   const onSubmit = async (data: FormData) => {
     setIsSubmitting(true);
@@ -36,15 +153,22 @@ function App() {
       const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/create-lead`, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(data),
       });
 
       if (!response.ok) throw new Error('Failed to submit form');
-      
+
+      const matches = getMatchingProjects(data);
+      setLeadMatches(matches);
       setSubmitStatus('success');
+      setChatMessages((prev) => [
+        ...prev,
+        { role: 'bot', text: `Lead captured for ${data.name}. I found ${matches.length} matching project(s).` },
+        ...matches.map((project) => ({ role: 'bot' as const, text: formatProject(project) })),
+      ]);
       reset();
     } catch (error) {
       setSubmitStatus('error');
@@ -53,138 +177,146 @@ function App() {
     }
   };
 
+  const onChatSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const prompt = chatInput.trim();
+    if (!prompt) return;
+
+    const lowered = prompt.toLowerCase();
+    const inferredType = ['apartment', 'house', 'villa', 'land', 'commercial'].find((item) =>
+      lowered.includes(item),
+    );
+    const inferredBudget = Object.keys(BUDGET_RANGES).find((range) => lowered.includes(range.split('-')[0]));
+
+    const inferredRequirements: Partial<FormData> = {
+      propertyType: inferredType,
+      location: lowered.includes('tx') ? 'TX' : lowered.includes('az') ? 'AZ' : '',
+      budget: inferredBudget,
+    };
+
+    const suggestions = getMatchingProjects(inferredRequirements);
+
+    setChatMessages((prev) => [
+      ...prev,
+      { role: 'user', text: prompt },
+      {
+        role: 'bot',
+        text: suggestions.length
+          ? `Based on the requirement, here are top project suggestions:\n${suggestions
+              .map((project, index) => `${index + 1}. ${formatProject(project)}`)
+              .join('\n')}`
+          : 'I could not find an exact match. Try adding property type, location, and budget for better recommendations.',
+      },
+    ]);
+    setChatInput('');
+  };
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50">
-      <div 
-        className="absolute inset-0 bg-cover bg-center bg-no-repeat opacity-10 pointer-events-none"
-        style={{ backgroundImage: 'url("https://images.unsplash.com/photo-1560518883-ce09059eeffa?ixlib=rb-1.2.1&auto=format&fit=crop&w=1920&q=80")' }}
-      />
-      
-      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
-        <div className="text-center mb-16">
-          <h1 className="text-5xl font-extrabold text-gray-900 mb-6 tracking-tight">
-            Find Your Dream Property
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20">
+        <div className="text-center mb-10">
+          <h1 className="text-4xl sm:text-5xl font-extrabold text-gray-900 mb-4 tracking-tight">
+            Lead Intake + Project Suggestion Bot
           </h1>
-          <p className="text-xl text-gray-600 max-w-2xl mx-auto">
-            Whether you're looking to buy or sell, we're here to help you every step of the way. Let's make your real estate journey seamless.
+          <p className="text-lg text-gray-600 max-w-3xl mx-auto">
+            Capture lead requirements and instantly suggest the most relevant projects to improve conversion speed.
           </p>
         </div>
 
-        <div className="max-w-3xl mx-auto">
-          <div className="bg-white/80 backdrop-blur-lg rounded-2xl shadow-xl p-8 sm:p-12 transition-all duration-300 hover:shadow-2xl">
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
+          <div className="xl:col-span-2 bg-white/85 backdrop-blur-lg rounded-2xl shadow-xl p-8 sm:p-10">
             {submitStatus === 'success' ? (
-              <div className="text-center py-12">
-                <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-                  <div className="text-green-500 text-4xl">✓</div>
+              <div className="space-y-6">
+                <div className="text-center py-4">
+                  <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                    <div className="text-green-500 text-3xl">✓</div>
+                  </div>
+                  <h2 className="text-2xl font-bold text-gray-900 mb-1">Lead Submitted Successfully</h2>
+                  <p className="text-gray-600">AI assistant has generated project suggestions for this lead.</p>
                 </div>
-                <h2 className="text-3xl font-bold text-gray-900 mb-4">Thank You!</h2>
-                <p className="text-lg text-gray-600 mb-8">We've received your information and will contact you soon.</p>
+
+                {leadSummary && (
+                  <div className="rounded-lg bg-blue-50 border border-blue-100 p-4 text-blue-900">{leadSummary}</div>
+                )}
+
+                <div className="space-y-3">
+                  <h3 className="font-semibold text-gray-900 flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-indigo-600" /> Suggested Projects
+                  </h3>
+                  {leadMatches.length ? (
+                    leadMatches.map((project) => (
+                      <div key={project.id} className="rounded-lg border border-gray-200 bg-white p-4">
+                        <p className="font-semibold text-gray-900">{project.name}</p>
+                        <p className="text-sm text-gray-600">{project.location}</p>
+                        <p className="text-sm text-gray-600">
+                          Budget: ${project.budgetMin.toLocaleString()} - ${project.budgetMax.toLocaleString()}
+                        </p>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-sm text-gray-600">No direct matches found yet.</p>
+                  )}
+                </div>
+
                 <button
-                  onClick={() => setSubmitStatus(null)}
-                  className="px-8 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg hover:from-blue-700 hover:to-indigo-700 transition-all duration-300 transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                  onClick={() => {
+                    setSubmitStatus(null);
+                    setLeadMatches([]);
+                  }}
+                  className="px-6 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg"
                 >
-                  Submit Another Entry
+                  Submit Another Lead
                 </button>
               </div>
             ) : (
               <form onSubmit={handleSubmit(onSubmit)} className="space-y-8">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="col-span-2">
-                    <label className="block text-lg font-medium text-gray-700 mb-3">
-                      I am a:
-                    </label>
+                    <label className="block text-lg font-medium text-gray-700 mb-3">Lead Type:</label>
                     <div className="flex space-x-6">
                       <label className="relative flex items-center group">
-                        <input
-                          type="radio"
-                          value="buyer"
-                          {...register('type')}
-                          className="peer sr-only"
-                        />
-                        <div className="w-6 h-6 border-2 border-gray-300 rounded-full transition-all duration-200 peer-checked:border-blue-600 peer-checked:border-8" />
-                        <span className="ml-3 text-gray-700 group-hover:text-gray-900 transition-colors">Buyer</span>
+                        <input type="radio" value="buyer" {...register('type')} className="peer sr-only" />
+                        <div className="w-6 h-6 border-2 border-gray-300 rounded-full peer-checked:border-blue-600 peer-checked:border-8" />
+                        <span className="ml-3 text-gray-700">Buyer</span>
                       </label>
                       <label className="relative flex items-center group">
-                        <input
-                          type="radio"
-                          value="seller"
-                          {...register('type')}
-                          className="peer sr-only"
-                        />
-                        <div className="w-6 h-6 border-2 border-gray-300 rounded-full transition-all duration-200 peer-checked:border-blue-600 peer-checked:border-8" />
-                        <span className="ml-3 text-gray-700 group-hover:text-gray-900 transition-colors">Seller</span>
+                        <input type="radio" value="seller" {...register('type')} className="peer sr-only" />
+                        <div className="w-6 h-6 border-2 border-gray-300 rounded-full peer-checked:border-blue-600 peer-checked:border-8" />
+                        <span className="ml-3 text-gray-700">Seller</span>
                       </label>
                     </div>
-                    {errors.type && (
-                      <p className="mt-2 text-sm text-red-600">{errors.type.message}</p>
-                    )}
+                    {errors.type && <p className="mt-2 text-sm text-red-600">{errors.type.message}</p>}
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <User className="w-5 h-5 mr-2 text-gray-500" />
-                        Full Name
-                      </span>
-                    </label>
-                    <input
-                      type="text"
-                      {...register('name')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300"
-                      placeholder="John Doe"
-                    />
-                    {errors.name && (
-                      <p className="text-sm text-red-600">{errors.name.message}</p>
-                    )}
-                  </div>
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <User className="w-5 h-5 mr-2 text-gray-500" /> Full Name
+                    </span>
+                    <input type="text" {...register('name')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                    {errors.name && <p className="text-sm text-red-600">{errors.name.message}</p>}
+                  </label>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <Mail className="w-5 h-5 mr-2 text-gray-500" />
-                        Email
-                      </span>
-                    </label>
-                    <input
-                      type="email"
-                      {...register('email')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300"
-                      placeholder="john@example.com"
-                    />
-                    {errors.email && (
-                      <p className="text-sm text-red-600">{errors.email.message}</p>
-                    )}
-                  </div>
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <Mail className="w-5 h-5 mr-2 text-gray-500" /> Email
+                    </span>
+                    <input type="email" {...register('email')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                    {errors.email && <p className="text-sm text-red-600">{errors.email.message}</p>}
+                  </label>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <Phone className="w-5 h-5 mr-2 text-gray-500" />
-                        Phone
-                      </span>
-                    </label>
-                    <input
-                      type="tel"
-                      {...register('phone')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300"
-                      placeholder="(123) 456-7890"
-                    />
-                    {errors.phone && (
-                      <p className="text-sm text-red-600">{errors.phone.message}</p>
-                    )}
-                  </div>
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <Phone className="w-5 h-5 mr-2 text-gray-500" /> Phone
+                    </span>
+                    <input type="tel" {...register('phone')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                    {errors.phone && <p className="text-sm text-red-600">{errors.phone.message}</p>}
+                  </label>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <Building2 className="w-5 h-5 mr-2 text-gray-500" />
-                        Property Type
-                      </span>
-                    </label>
-                    <select
-                      {...register('propertyType')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300 bg-white"
-                    >
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <Building2 className="w-5 h-5 mr-2 text-gray-500" /> Property Type
+                    </span>
+                    <select {...register('propertyType')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg bg-white">
                       <option value="">Select Property Type</option>
                       <option value="apartment">Apartment</option>
                       <option value="house">House</option>
@@ -192,40 +324,22 @@ function App() {
                       <option value="land">Land</option>
                       <option value="commercial">Commercial</option>
                     </select>
-                    {errors.propertyType && (
-                      <p className="text-sm text-red-600">{errors.propertyType.message}</p>
-                    )}
-                  </div>
+                    {errors.propertyType && <p className="text-sm text-red-600">{errors.propertyType.message}</p>}
+                  </label>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <MapPin className="w-5 h-5 mr-2 text-gray-500" />
-                        Location
-                      </span>
-                    </label>
-                    <input
-                      type="text"
-                      {...register('location')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300"
-                      placeholder="City, State"
-                    />
-                    {errors.location && (
-                      <p className="text-sm text-red-600">{errors.location.message}</p>
-                    )}
-                  </div>
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <MapPin className="w-5 h-5 mr-2 text-gray-500" /> Location
+                    </span>
+                    <input type="text" {...register('location')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                    {errors.location && <p className="text-sm text-red-600">{errors.location.message}</p>}
+                  </label>
 
-                  <div className="space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        <DollarSign className="w-5 h-5 mr-2 text-gray-500" />
-                        Budget Range
-                      </span>
-                    </label>
-                    <select
-                      {...register('budget')}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300 bg-white"
-                    >
+                  <label className="space-y-2 block">
+                    <span className="flex items-center text-base text-gray-700">
+                      <DollarSign className="w-5 h-5 mr-2 text-gray-500" /> Budget Range
+                    </span>
+                    <select {...register('budget')} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg bg-white">
                       <option value="">Select Budget Range</option>
                       <option value="0-100000">Under $100,000</option>
                       <option value="100000-250000">$100,000 - $250,000</option>
@@ -233,38 +347,25 @@ function App() {
                       <option value="500000-1000000">$500,000 - $1,000,000</option>
                       <option value="1000000+">Above $1,000,000</option>
                     </select>
-                    {errors.budget && (
-                      <p className="text-sm text-red-600">{errors.budget.message}</p>
-                    )}
-                  </div>
+                    {errors.budget && <p className="text-sm text-red-600">{errors.budget.message}</p>}
+                  </label>
 
-                  <div className="col-span-2 space-y-2">
-                    <label className="block text-sm font-medium text-gray-700">
-                      <span className="flex items-center text-base">
-                        Additional Message
-                      </span>
-                    </label>
-                    <textarea
-                      {...register('message')}
-                      rows={4}
-                      className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-300 resize-none"
-                      placeholder="Tell us more about what you're looking for..."
-                    />
-                  </div>
+                  <label className="col-span-2 space-y-2 block">
+                    <span className="text-base text-gray-700">Additional Requirement</span>
+                    <textarea {...register('message')} rows={4} className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                  </label>
                 </div>
 
-                <div className="flex justify-center pt-6">
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="group relative px-8 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg hover:from-blue-700 hover:to-indigo-700 transition-all duration-300 transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none"
-                  >
-                    <span className="flex items-center">
-                      <Send className="w-5 h-5 mr-2 transition-transform group-hover:translate-x-1" />
-                      {isSubmitting ? 'Submitting...' : 'Submit'}
-                    </span>
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="group relative px-8 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg disabled:opacity-50"
+                >
+                  <span className="flex items-center">
+                    <Send className="w-5 h-5 mr-2" />
+                    {isSubmitting ? 'Submitting...' : 'Submit Lead'}
+                  </span>
+                </button>
 
                 {submitStatus === 'error' && (
                   <div className="text-center text-red-600 mt-4 p-4 bg-red-50 rounded-lg">
@@ -274,6 +375,40 @@ function App() {
               </form>
             )}
           </div>
+
+          <aside className="bg-slate-900 text-slate-100 rounded-2xl shadow-xl p-5 flex flex-col h-[620px]">
+            <h2 className="text-lg font-semibold mb-2 flex items-center gap-2">
+              <MessageCircle className="w-5 h-5 text-cyan-300" /> Lead Matching Chatbot
+            </h2>
+            <p className="text-xs text-slate-300 mb-4">
+              Ask: “Need a villa in AZ around 700000” or “Show apartment options in TX”.
+            </p>
+
+            <div className="flex-1 overflow-auto space-y-3 pr-1">
+              {chatMessages.map((message, index) => (
+                <div
+                  key={`${message.role}-${index}`}
+                  className={`rounded-lg p-3 text-sm whitespace-pre-line ${
+                    message.role === 'user' ? 'bg-blue-600 ml-8' : 'bg-slate-800 mr-8'
+                  }`}
+                >
+                  {message.text}
+                </div>
+              ))}
+            </div>
+
+            <form onSubmit={onChatSubmit} className="mt-4 flex gap-2">
+              <input
+                value={chatInput}
+                onChange={(event) => setChatInput(event.target.value)}
+                placeholder="Type requirement here..."
+                className="flex-1 rounded-lg bg-slate-800 border border-slate-700 px-3 py-2 text-sm focus:outline-none"
+              />
+              <button type="submit" className="rounded-lg bg-cyan-500 hover:bg-cyan-400 px-4 py-2 text-slate-900 font-semibold">
+                Ask
+              </button>
+            </form>
+          </aside>
         </div>
       </div>
     </div>
